@@ -57,6 +57,26 @@ def accumulate_added_column_props(added_column, edges_to_add, new_schema):
     )
 
 
+def _is_missing(value: object) -> bool:
+    return (
+        value is None or value is pd.NA or (isinstance(value, float) and pd.isna(value))
+    )
+
+
+def _fills_blank_description(stored: object, source: object) -> bool:
+    """Whether a re-ingest should copy the source's description over *stored*.
+
+    Only a missing one: a description written in the UI, or generated during
+    compilation, must survive a re-ingest. Without this, a table or column
+    catalogued before its ``COMMENT ON`` was read (or written) never got it.
+
+    "Missing" is NULL and nothing else, because that is all the ``coalesce`` in
+    ``update_properties_in_graph_batch`` replaces; counting an empty string too
+    would queue an update that writes nothing, on every re-ingest.
+    """
+    return _is_missing(stored) and not _is_missing(source) and bool(str(source).strip())
+
+
 def accumulate_updated_column(
     column_in_intersection, items_to_update_in_graph, new_schema
 ):
@@ -129,8 +149,9 @@ def update_diff_from_existing_schema(new_schema, latest_timestamp):
         # deletions used to be handled, so a table that changed *shape* kept its
         # original values forever -- drop a view and re-create it as a base
         # table and `table_type` still read 'view', which tells the text-to-SQL
-        # agent a queryable table is not one. `description` is excluded: it is
-        # curated in the UI and must survive a re-ingest.
+        # agent a queryable table is not one. `description` is curated in the UI
+        # and must survive a re-ingest, so it is only *filled*: see
+        # `_fills_blank_description`.
         tables_names_in_both = set(new_table_names) & set(existing_table_names)
         table_updates = []
         for table_name in tables_names_in_both:
@@ -141,6 +162,10 @@ def update_diff_from_existing_schema(new_schema, latest_timestamp):
                 for key in ("table_type", "pk")
                 if key in new_props and new_props.get(key) != existing_props.get(key)
             }
+            if _fills_blank_description(
+                existing_props.get("description"), new_props.get("description")
+            ):
+                changed["description"] = new_props["description"]
             if changed:
                 table_updates.append(
                     {
@@ -217,6 +242,20 @@ def update_diff_from_existing_schema(new_schema, latest_timestamp):
                     != columns_merge[f"{prop}_files"].astype(str)
                 ]
                 column_diffs.append(column_diff)
+            # A source comment fills a column whose stored description is blank;
+            # update_properties_in_graph_batch's coalesce keeps any other.
+            fills_description = pd.Series(
+                [
+                    _fills_blank_description(stored, source)
+                    for stored, source in zip(
+                        columns_merge["description_graph"],
+                        columns_merge["description_files"],
+                    )
+                ],
+                index=columns_merge.index,
+                dtype=bool,
+            )
+            column_diffs.append(columns_merge.loc[fills_description])
             columns_to_update = pd.concat(column_diffs, ignore_index=True, axis=0)
             columns_to_update.drop_duplicates(
                 set(columns_to_update.columns)

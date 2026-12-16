@@ -60,6 +60,9 @@ def get_schema_columns(database_name, schema_name):
             s.catalog_column.c.id.label("id"),
             s.catalog_column.c.data_type,
             s.catalog_column.c.is_nullable,
+            # Read so a re-ingest can tell a blank description it may fill
+            # from the source's comment; see catalog.diff.
+            s.catalog_column.c.description,
         )
         .select_from(_catalog_join())
         .where(
