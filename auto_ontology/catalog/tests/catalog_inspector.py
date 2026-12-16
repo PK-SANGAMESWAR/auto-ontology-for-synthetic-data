@@ -54,6 +54,19 @@ def columns(database_name: str, table: str) -> set[str]:
     return {r["name"] for r in rows}
 
 
+def table_property(database_name: str, table: str, prop: str) -> Any:
+    """One table property. *prop* is a node property or a column name."""
+    rows = _pg(
+        f"SELECT t.{prop} AS value FROM catalog_table t "
+        "JOIN catalog_schema s ON s.id = t.schema_id "
+        "JOIN catalog_database d ON d.id = s.database_id "
+        "WHERE d.name = :name AND t.name = :table",
+        name=database_name,
+        table=table,
+    )
+    return rows[0]["value"] if rows else None
+
+
 def column_property(database_name: str, table: str, column: str, prop: str) -> Any:
     """One column property. *prop* is a node property or a column name."""
     rows = _pg(
@@ -116,6 +129,31 @@ def foreign_keys(database_name: str) -> set[tuple[str, str]]:
         name=database_name,
     )
     return {(r["src"], r["dst"]) for r in rows}
+
+
+def set_column_description(
+    database_name: str, table: str, column: str, description: str
+) -> None:
+    """Write a column description as the UI would: a curated value."""
+    from sqlalchemy import text
+
+    from auto_ontology.dal.session import store
+
+    store().query_write(
+        text(
+            "UPDATE catalog_column c SET description = :description "
+            "FROM catalog_table t, catalog_schema s, catalog_database d "
+            "WHERE t.id = c.table_id AND s.id = t.schema_id "
+            "AND d.id = s.database_id "
+            "AND d.name = :name AND t.name = :table AND c.name = :column"
+        ),
+        {
+            "description": description,
+            "name": database_name,
+            "table": table,
+            "column": column,
+        },
+    )
 
 
 def _pg(sql: str, **params):

@@ -245,6 +245,65 @@ def test_changed_column_type_is_updated_in_place(source_db: str) -> None:
     )
 
 
+def test_source_comments_become_descriptions(source_db: str) -> None:
+    """``COMMENT ON`` is what the owner wrote about the data; it seeds the catalog."""
+    _mutate(
+        source_db,
+        "COMMENT ON TABLE shop.customer IS 'A person who has placed an order.'",
+        "COMMENT ON COLUMN shop.customer.email IS 'Contact address for receipts.'",
+    )
+    _ingest(source_db)
+
+    assert (
+        catalog.table_property(source_db, "customer", "description")
+        == "A person who has placed an order."
+    )
+    assert (
+        catalog.column_property(source_db, "customer", "email", "description")
+        == "Contact address for receipts."
+    )
+    assert catalog.table_property(source_db, "orders", "description") is None
+    assert catalog.column_property(source_db, "customer", "name", "description") is None
+
+
+def test_comment_added_later_fills_a_blank_description(source_db: str) -> None:
+    """A table catalogued before its comment existed still gets it on re-ingest."""
+    _ingest(source_db)
+    _mutate(
+        source_db,
+        "COMMENT ON TABLE shop.orders IS 'A purchase.'",
+        "COMMENT ON COLUMN shop.orders.total IS 'Amount charged, in dollars.'",
+    )
+    _ingest(source_db)
+
+    assert catalog.table_property(source_db, "orders", "description") == "A purchase."
+    assert (
+        catalog.column_property(source_db, "orders", "total", "description")
+        == "Amount charged, in dollars."
+    )
+
+
+def test_curated_description_survives_a_source_comment(source_db: str) -> None:
+    """A description someone wrote in the UI outranks the source's comment."""
+    _ingest(source_db)
+    catalog.set_column_description(source_db, "customer", "email", "Curated.")
+    _mutate(source_db, "COMMENT ON COLUMN shop.customer.email IS 'From the source.'")
+    _ingest(source_db)
+
+    assert (
+        catalog.column_property(source_db, "customer", "email", "description")
+        == "Curated."
+    )
+
+
+def test_reingest_with_comments_is_a_no_op(source_db: str) -> None:
+    _mutate(source_db, "COMMENT ON TABLE shop.customer IS 'A buyer.'")
+    _ingest(source_db)
+    before = catalog.entity_counts(source_db)
+    _ingest(source_db)
+    assert catalog.entity_counts(source_db) == before
+
+
 def test_added_then_dropped_table_leaves_no_trace(source_db: str) -> None:
     _ingest(source_db)
     baseline = catalog.entity_counts(source_db)
